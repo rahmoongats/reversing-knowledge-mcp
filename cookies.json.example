@@ -1,0 +1,23 @@
+[
+  {
+    "name": "session",
+    "value": "REPLACE_ME",
+    "domain": ".unknowncheats.me",
+    "path": "/",
+    "expires": -1,
+    "httpOnly": true,
+    "secure": true,
+    "sameSite": "Lax"
+  },
+  {
+    "name": "session",
+    "value": "REPLACE_ME",
+    "domain": ".guidedhacking.com",
+    "path": "/",
+    "expires": -1,
+    "httpOnly": true,
+    "secure": true,
+    "sameSite": "Lax"
+  }
+]
+"""

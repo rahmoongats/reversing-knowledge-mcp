@@ -1,0 +1,11 @@
+# Web scraping stack (Playwright is an optional extra: pip install ".[browser]")
+mcp>=2.3.0,<3.0.0
+httpx>=0.28.0,<1.0.0
+ddgs>=9.0.0,<10.0.0
+beautifulsoup4>=4.12.0,<5.0.0
+lxml>=5.0.0,<7.0.0
+markdownify>=1.0.0,<2.0.0
+
+# Headless fallback for JavaScript / bot-protected pages.
+# Install the browser once after installing: playwright install chromium
+playwright>=1.40.0,<2.0.0
