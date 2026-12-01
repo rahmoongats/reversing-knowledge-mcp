@@ -133,7 +133,7 @@ All settings are environment variables.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MCP_COOKIES_PATH` | `./cookies.json` | Cookie file used for sites that require a session |
+| `MCP_COOKIES_PATH` | `cookies.json` next to `server.py` | Cookie file used for sites that require a session |
 | `MCP_FETCH_TIMEOUT` | `20` | HTTP timeout in seconds |
 | `MCP_PLAYWRIGHT_TIMEOUT` | `12000` | Browser navigation timeout in milliseconds |
 | `MCP_MAX_CONCURRENCY` | `3` | Maximum concurrent outbound HTTP requests |
