@@ -672,12 +672,13 @@ def _pagination_candidates(url: str, page: int) -> list[str]:
     if page <= 1:
         return [url]
     parsed = urllib.parse.urlsplit(url)
-    candidates: list[str] = []
+    query_candidates: list[str] = []
+    path_candidates: list[str] = []
 
     def add_query(key: str, value: str) -> None:
         query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
         query[key] = [value]
-        candidates.append(
+        query_candidates.append(
             urllib.parse.urlunsplit(
                 (
                     parsed.scheme,
@@ -696,14 +697,23 @@ def _pagination_candidates(url: str, page: int) -> list[str]:
 
     base_path = parsed.path.rstrip("/")
     for suffix in (f"/page/{page}", f"/page-{page}", f"/{page}/"):
-        candidates.append(
+        path_candidates.append(
             urllib.parse.urlunsplit(
                 (parsed.scheme, parsed.netloc, base_path + suffix, parsed.query, parsed.fragment)
             )
         )
 
+    # Interleave query-style and path-style candidates instead of exhausting
+    # one family before trying the other.
+    interleaved: list[str] = []
+    for i in range(max(len(query_candidates), len(path_candidates))):
+        if i < len(query_candidates):
+            interleaved.append(query_candidates[i])
+        if i < len(path_candidates):
+            interleaved.append(path_candidates[i])
+
     seen: set[str] = set()
-    return [c for c in candidates if not (c in seen or seen.add(c))]
+    return [c for c in interleaved if not (c in seen or seen.add(c))]
 
 
 # --------------------------------------------------------------------------- #
