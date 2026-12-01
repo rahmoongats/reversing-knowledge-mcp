@@ -122,13 +122,10 @@ DOMAIN_CATEGORIES: dict[str, tuple[str, ...]] = {
         "platinmods.com",
         "iosgods.com",
     ),
-    "Cracking / Reversing Forums": (
+    "Reversing Forums": (
         "exetools.com",
         "tuts4you.com",
         "ru-board.com",
-        "board4all.biz",
-        "cracked.io",
-        "nulled.to",
     ),
     "General Dev / Q&A / Reference": (
         "stackexchange.com",
@@ -161,9 +158,6 @@ REQUIRES_COOKIES: frozenset[str] = frozenset(
         "exetools.com",
         "tuts4you.com",
         "ru-board.com",
-        "board4all.biz",
-        "cracked.io",
-        "nulled.to",
         "reddit.com",
     }
 )
