@@ -3,10 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-import httpx
 import unittest
 
+import httpx
+
+import _offline
 import server
+
+
+def setUpModule() -> None:
+    _offline.install()
+
+
+def tearDownModule() -> None:
+    _offline.uninstall()
+
+
+def _ok(url: str, text: str = "hello world " * 20) -> httpx.Response:
+    return httpx.Response(200, text=text, request=httpx.Request("GET", url))
 
 
 class RedirectSsrfTests(unittest.TestCase):
@@ -17,14 +31,13 @@ class RedirectSsrfTests(unittest.TestCase):
             requested.append(request.url.host)
             if request.url.path == "/start":
                 return httpx.Response(302, headers={"location": "http://127.0.0.1:8080/"})
-            return httpx.Response(200, text="ok")
+            return _ok(str(request.url))
 
-        transport = httpx.MockTransport(handler)
-        server._http_client = httpx.AsyncClient(transport=transport)
+        server._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         server._page_cache.clear()
 
         async def run() -> None:
-            await server.read_thread_or_article("https://github.com/start")
+            await server._fetch_with_httpx("https://github.com/start", "github.com", {})
 
         with self.assertRaises(ValueError) as ctx:
             asyncio.run(run())
@@ -32,49 +45,97 @@ class RedirectSsrfTests(unittest.TestCase):
         self.assertNotIn("127.0.0.1", requested)
 
     def test_same_host_redirect_keeps_cookie(self) -> None:
-        seen_cookies: list[str | None] = []
+        seen: list[str | None] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
-            seen_cookies.append(request.headers.get("cookie"))
+            seen.append(request.headers.get("cookie"))
             if request.url.path == "/start":
                 return httpx.Response(302, headers={"location": "/end"})
-            return httpx.Response(200, text="hello world " * 20)
+            return _ok(str(request.url))
 
-        transport = httpx.MockTransport(handler)
-        server._http_client = httpx.AsyncClient(transport=transport)
+        server._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         server._page_cache.clear()
 
-        async def run() -> tuple[str, str | None]:
+        async def run():
             return await server._fetch_with_httpx(
                 "https://github.com/start", "github.com", {"session": "secret"}
             )
 
-        result = asyncio.run(run())
-        self.assertIsNotNone(result)
-        self.assertEqual(len(seen_cookies), 2)
-        self.assertTrue(all(c and "session=secret" in c for c in seen_cookies))
+        self.assertIsNotNone(asyncio.run(run()))
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all(c and "session=secret" in c for c in seen))
 
-    def test_cross_host_redirect_drops_cookie(self) -> None:
-        seen_cookies: list[str | None] = []
+    def test_cross_subdomain_redirect_keeps_cookie(self) -> None:
+        """A .unknowncheats.me cookie must survive www -> apex."""
+        seen: list[str | None] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
-            seen_cookies.append(request.headers.get("cookie"))
+            seen.append(request.headers.get("cookie"))
             if request.url.path == "/start":
-                return httpx.Response(302, headers={"location": "https://gist.github.com/end"})
-            return httpx.Response(200, text="hello world " * 20)
+                return httpx.Response(302, headers={"location": "https://unknowncheats.me/end"})
+            return _ok(str(request.url))
 
-        transport = httpx.MockTransport(handler)
-        server._http_client = httpx.AsyncClient(transport=transport)
+        server._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         server._page_cache.clear()
+        cookies = [
+            {
+                "name": "session",
+                "value": "secret",
+                "domain": ".unknowncheats.me",
+                "path": "/",
+                "secure": True,
+            }
+        ]
 
-        async def run() -> None:
-            await server._fetch_with_httpx(
-                "https://github.com/start", "github.com", {"session": "secret"}
+        async def run():
+            return await server._fetch_with_httpx(
+                "https://www.unknowncheats.me/start", "www.unknowncheats.me", cookies
+            )
+
+        self.assertIsNotNone(asyncio.run(run()))
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all(c and "session=secret" in c for c in seen))
+
+    def test_cookie_not_sent_to_unrelated_host(self) -> None:
+        seen: list[str | None] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.headers.get("cookie"))
+            if request.url.path == "/start":
+                return httpx.Response(302, headers={"location": "https://stackoverflow.com/end"})
+            return _ok(str(request.url))
+
+        server._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        server._page_cache.clear()
+        cookies = [{"name": "session", "value": "secret", "domain": "github.com", "path": "/"}]
+
+        async def run():
+            return await server._fetch_with_httpx(
+                "https://github.com/start", "github.com", cookies
             )
 
         asyncio.run(run())
-        self.assertTrue(seen_cookies[0] and "session=secret" in seen_cookies[0])
-        self.assertIsNone(seen_cookies[1])
+        self.assertIsNotNone(seen[0])
+        self.assertIsNone(seen[1])
+
+    def test_secure_cookie_not_sent_over_http(self) -> None:
+        seen: list[str | None] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.headers.get("cookie"))
+            return _ok(str(request.url))
+
+        server._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        server._page_cache.clear()
+        cookies = [
+            {"name": "session", "value": "secret", "domain": "github.com", "path": "/", "secure": True}
+        ]
+
+        async def run():
+            return await server._fetch_with_httpx("http://github.com/x", "github.com", cookies)
+
+        asyncio.run(run())
+        self.assertIsNone(seen[0])
 
 
 class AdKeywordTests(unittest.TestCase):
@@ -136,9 +197,6 @@ class PlaywrightFailureTests(unittest.TestCase):
             async def content(self):
                 return ""
 
-            async def wait_for_load_state(self, *args, **kwargs):
-                pass
-
             async def close(self):
                 pass
 
@@ -177,46 +235,56 @@ class PlaywrightFailureTests(unittest.TestCase):
 
 class EmptyReadTests(unittest.TestCase):
     def test_empty_body_raises(self) -> None:
-        async def fake_fetch(url, cookies):
-            return "<html><body></body></html>", url, "httpx"
+        async def fake_fetch(url, cookies, deadline=None):
+            return "<html><body></body></html>", url, "httpx", {}
 
         original = server._fetch_html
         server._fetch_html = fake_fetch
         server._page_cache.clear()
         try:
-            with self.assertRaises(ValueError) as ctx:
+            with self.assertRaises(server.ToolError) as ctx:
                 asyncio.run(server.read_thread_or_article("https://github.com/empty"))
             self.assertIn("content_extraction_failed", str(ctx.exception))
         finally:
             server._fetch_html = original
 
-    def test_challenge_page_blocked(self) -> None:
-        async def fake_fetch(url, cookies):
+    def test_challenge_page_blocked_without_leaking_content(self) -> None:
+        async def fake_fetch(url, cookies, deadline=None):
             return (
-                "<html><body><div>Just a moment please enable javascript and cookies</div></body></html>",
+                "<html><head><title>Just a moment...</title></head><body>"
+                "Just a moment please enable javascript and cookies</body></html>",
                 url,
                 "httpx",
+                {"cf-mitigated": "challenge"},
             )
 
+        async def fake_playwright(url, cookies, deadline=None):
+            raise RuntimeError("playwright_not_installed: skipped in test")
+
         original = server._fetch_html
+        original_pw = server._fetch_with_playwright
         server._fetch_html = fake_fetch
+        server._fetch_with_playwright = fake_playwright
         server._page_cache.clear()
         try:
             result = asyncio.run(server.read_thread_or_article("https://github.com/challenge"))
             self.assertTrue(result.get("blocked"))
-            self.assertTrue(result.get("cookies_required"))
+            self.assertEqual(result.get("content_markdown"), "")
             self.assertEqual(result.get("content_quality"), "empty")
+            self.assertTrue(result.get("blocked_reason"))
         finally:
             server._fetch_html = original
+            server._fetch_with_playwright = original_pw
 
     def test_normal_page_ok(self) -> None:
-        async def fake_fetch(url, cookies):
+        async def fake_fetch(url, cookies, deadline=None):
             return (
                 "<html><body><article>"
                 + ("real content " * 40)
                 + "</article></body></html>",
                 url,
                 "httpx",
+                {},
             )
 
         original = server._fetch_html
@@ -237,31 +305,40 @@ class RedditPathGuardTests(unittest.TestCase):
     def test_percent_encoded_traversal_rejected(self) -> None:
         self.assertFalse(server._host_allowed("reddit.com", "/r/ReverseEngineering/%2e%2e/r/all"))
 
+    def test_double_encoded_traversal_rejected(self) -> None:
+        self.assertFalse(server._host_allowed("reddit.com", "/r/gamehacks/%252e%252e/all"))
+
+    def test_backslash_traversal_rejected(self) -> None:
+        self.assertFalse(server._host_allowed("reddit.com", "/r/gamehacks/\\..\\all"))
+        self.assertFalse(server._host_allowed("reddit.com", "/r/gamehacks/%5c..%5call"))
+
+    def test_double_slash_rejected(self) -> None:
+        self.assertFalse(server._host_allowed("reddit.com", "/r/gamehacks//all"))
+
+    def test_uppercase_allowed(self) -> None:
+        self.assertTrue(server._host_allowed("reddit.com", "/R/GameHacks/comments/1/t"))
+
+    def test_json_suffix_allowed(self) -> None:
+        self.assertTrue(server._host_allowed("reddit.com", "/r/regames/comments/1/t.json"))
+
     def test_legitimate_nested_allowed(self) -> None:
         self.assertTrue(server._host_allowed("reddit.com", "/r/ReverseEngineering/comments/1/t"))
 
 
-class CookiePathTests(unittest.TestCase):
+class CookieStatusTests(unittest.TestCase):
     def test_default_path_beside_server(self) -> None:
         expected = server.Path(server.__file__).resolve().with_name("cookies.json")
         self.assertEqual(server.Path(server.MCP_COOKIES_PATH).resolve(), expected.resolve())
 
-    def test_env_override_wins(self) -> None:
-        original = server.MCP_COOKIES_PATH
-        server.MCP_COOKIES_PATH = "C:/tmp/override-cookies.json"
-        try:
-            payload = server.list_supported_sources()
-            self.assertEqual(
-                server.Path(payload["cookies_path"]).resolve(),
-                server.Path("C:/tmp/override-cookies.json").resolve(),
-            )
-        finally:
-            server.MCP_COOKIES_PATH = original
+    def test_status_reports_validity_and_count(self) -> None:
+        status = server._cookies_file_status()
+        self.assertEqual(set(status), {"present", "valid", "count"})
+        self.assertIsInstance(status["count"], int)
 
-    def test_payload_includes_resolved_path(self) -> None:
+    def test_list_supported_sources_has_no_path_keys(self) -> None:
         payload = server.list_supported_sources()
-        self.assertIn("cookies_path", payload)
-        self.assertTrue(server.Path(payload["cookies_path"]).is_absolute() or True)
+        for key in payload:
+            self.assertNotIn("path", key.lower())
 
 
 class RuntimeRecoveryTests(unittest.TestCase):
@@ -271,13 +348,11 @@ class RuntimeRecoveryTests(unittest.TestCase):
         class FakeClient:
             async def get(self, *args, **kwargs):
                 calls["n"] += 1
-                if calls["n"] == 1:
+                # The fetch retries once internally, so fail both attempts of the
+                # first request to exercise recovery on the next call.
+                if calls["n"] <= 2:
                     raise httpx.ConnectError("boom")
-                return httpx.Response(
-                    200,
-                    text="hello world " * 20,
-                    request=httpx.Request("GET", "https://github.com/x"),
-                )
+                return _ok("https://github.com/x")
 
             async def aclose(self) -> None:
                 pass
@@ -289,12 +364,56 @@ class RuntimeRecoveryTests(unittest.TestCase):
         server._get_http_client = fake_get_client
         server._page_cache.clear()
         try:
-            result1 = asyncio.run(server._fetch_with_httpx("https://github.com/x", "github.com", {}))
+            result1 = asyncio.run(
+                server._fetch_with_httpx("https://github.com/x", "github.com", {})
+            )
             self.assertIsNone(result1)
-            result2 = asyncio.run(server._fetch_with_httpx("https://github.com/x", "github.com", {}))
+            result2 = asyncio.run(
+                server._fetch_with_httpx("https://github.com/x", "github.com", {})
+            )
             self.assertIsNotNone(result2)
         finally:
             server._get_http_client = original
+
+    def test_transport_error_does_not_reset_shared_client(self) -> None:
+        shared = {"client": None}
+
+        class FakeClient:
+            def __init__(self):
+                self.fail = True
+
+            async def get(self, url, *args, **kwargs):
+                if "bad" in str(url):
+                    raise httpx.ConnectError("boom")
+                return _ok(str(url))
+
+            async def aclose(self) -> None:
+                pass
+
+        client = FakeClient()
+
+        async def fake_get_client():
+            shared["client"] = client
+            return client
+
+        async def run() -> tuple[object, object]:
+            original = server._get_http_client
+            server._get_http_client = fake_get_client
+            try:
+                good = asyncio.create_task(
+                    server._fetch_with_httpx("https://github.com/good", "github.com", {})
+                )
+                bad = asyncio.create_task(
+                    server._fetch_with_httpx("https://github.com/bad", "github.com", {})
+                )
+                return await good, await bad
+            finally:
+                server._get_http_client = original
+
+        good, bad = asyncio.run(run())
+        self.assertIsNotNone(good)
+        self.assertIsNone(bad)
+        self.assertIs(shared["client"], client)
 
 
 if __name__ == "__main__":

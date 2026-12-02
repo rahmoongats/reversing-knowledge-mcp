@@ -78,8 +78,20 @@ class SourceListTests(unittest.TestCase):
         payload = server.list_supported_sources()
         self.assertIn("domains", payload)
         self.assertIn("requires_cookies", payload)
-        self.assertIsInstance(payload["cookies_file_present"], bool)
+        self.assertIsInstance(payload["cookies"], dict)
+        self.assertIn("present", payload["cookies"])
+        self.assertIn("valid", payload["cookies"])
+        self.assertIn("count", payload["cookies"])
         self.assertEqual(set(payload["domains"]), set(server.DOMAIN_CATEGORIES))
+
+    def test_list_supported_sources_never_leaks_paths(self) -> None:
+        import json as _json
+
+        payload = server.list_supported_sources()
+        serialized = _json.dumps(payload)
+        resolved = str(server.Path(server.MCP_COOKIES_PATH).expanduser().resolve())
+        self.assertNotIn(resolved, serialized)
+        self.assertNotIn("cookies_path", serialized)
 
 
 class ToolSurfaceTests(unittest.TestCase):

@@ -45,6 +45,11 @@ from ddgs import DDGS
 from markdownify import markdownify as md
 from mcp.server.mcpserver import MCPServer
 
+try:  # MCP 2.x exposes ToolError here; it is the only error type MCP reports cleanly.
+    from mcp.server.mcpserver.exceptions import ToolError
+except ImportError:  # pragma: no cover - older/newer layouts
+    from mcp.server.mcpserver import ToolError  # type: ignore[no-redef]
+
 __version__ = "0.1.0"
 
 logger = logging.getLogger("reversing-knowledge-mcp")
@@ -187,6 +192,20 @@ REDDIT_HOSTS: frozenset[str] = frozenset({"reddit.com", "www.reddit.com", "old.r
 MAX_SEARCH_CALLS = 8
 MAX_SEARCH_RESULTS = 25
 
+# Domains queried first so the fixed search budget never strands the highest-value
+# sources behind an alphabetical sort (unknowncheats.me used to be index 30 of 35).
+SEARCH_PRIORITY: tuple[str, ...] = (
+    "unknowncheats.me",
+    "guidedhacking.com",
+    "mpgh.net",
+    "0x00sec.org",
+    "github.com",
+    "stackoverflow.com",
+    "reddit.com",
+    "exetools.com",
+    "kernelmode.info",
+)
+
 
 # --------------------------------------------------------------------------- #
 # URL / host validation
@@ -232,6 +251,37 @@ def _is_private_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return False
 
 
+def _reddit_path_allowed(path: str) -> bool:
+    """Allow only /r/(reverseengineering|regames|gamehacks) subtrees.
+
+    Repeatedly unquote so double-encoded traversal (%252e -> %2e -> ..) cannot
+    slip through, then reject any leftover percent escapes, backslashes or
+    control characters before normalising away dot segments.
+    """
+    raw = path or "/"
+    decoded = raw
+    for _ in range(3):
+        nxt = urllib.parse.unquote(decoded, errors="replace")
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if "%" in decoded or "\\" in decoded or "//" in decoded:
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        return False
+    if not decoded.startswith("/"):
+        return False
+    if any(part in ("..", ".") for part in decoded.split("/")):
+        return False
+    normalized = posixpath.normpath(decoded)
+    if not normalized.startswith("/"):
+        normalized = "/" + normalized
+    lowered = normalized.lower()
+    if lowered.endswith(".json"):
+        lowered = lowered[:-5]
+    return bool(re.fullmatch(r"/r/(reverseengineering|regames|gamehacks)(/.*)?", lowered))
+
+
 def _host_allowed(host: str, path: str = "") -> bool:
     """Exact-or-subdomain allowlist check. No substring matching."""
     host = (host or "").lower().strip().rstrip(".")
@@ -240,25 +290,7 @@ def _host_allowed(host: str, path: str = "") -> bool:
     for domain in ALLOWED_DOMAINS:
         if host == domain or host.endswith("." + domain):
             if domain == "reddit.com":
-                raw_path = urllib.parse.unquote(path or "/", errors="replace")
-                # Reject any traversal attempt before normalization.
-                if any(part in ("..", ".") for part in raw_path.split("/")):
-                    return False
-                if "%2e" in (path or "").lower():
-                    return False
-                normalized = posixpath.normpath(raw_path)
-                if normalized in ("", "."):
-                    normalized = "/"
-                if any(part == ".." for part in normalized.split("/")):
-                    return False
-                candidate = normalized.lower()
-                if candidate.endswith(".json"):
-                    candidate = candidate[:-5]
-                if not any(
-                    candidate == prefix or candidate.startswith(prefix + "/")
-                    for prefix in REDDIT_ALLOWED_PREFIXES
-                ):
-                    return False
+                return _reddit_path_allowed(path)
             return True
     return False
 
@@ -323,6 +355,9 @@ def _validate_url(url: str) -> urllib.parse.SplitResult:
         raise ValueError("url_not_allowed")
     if not _host_allowed(parsed.hostname, parsed.path):
         raise ValueError("url_not_allowed")
+    if _allowlisted_domain_of(parsed.hostname or "") in REQUIRES_COOKIES and parsed.scheme != "https":
+        # Never send session cookies for a cookie-gated forum over cleartext HTTP.
+        raise ValueError("https_required")
     _ssrf_check(parsed.hostname)
     return parsed
 
@@ -376,14 +411,49 @@ def _load_cookies_raw(path: Optional[str] = None) -> list[dict[str, Any]]:
     ]
 
 
-def _cookies_for_host(cookies: list[dict[str, Any]], host: str) -> list[dict[str, Any]]:
+def _cookie_matches(
+    cookie: dict[str, Any], host: str, path: str, secure_ok: bool
+) -> bool:
+    domain = (cookie.get("domain") or "").lstrip(".").lower()
+    if not domain or not (host == domain or host.endswith("." + domain)):
+        return False
+    cookie_path = cookie.get("path") or "/"
+    request_path = path or "/"
+    if cookie_path not in ("/", "") and not (
+        request_path == cookie_path or request_path.startswith(cookie_path.rstrip("/") + "/")
+    ):
+        return False
+    if cookie.get("secure") and not secure_ok:
+        return False
+    expires = cookie.get("expires")
+    if isinstance(expires, (int, float)) and expires > 0 and expires < time.time():
+        return False
+    return True
+
+
+def _filter_cookies(
+    cookies: list[dict[str, Any]], host: str, path: str = "/", secure_ok: bool = False
+) -> list[dict[str, Any]]:
+    """Return only cookies valid for this host, path and transport security."""
     host = (host or "").lower()
-    matched = []
-    for cookie in cookies:
-        domain = (cookie.get("domain") or "").lstrip(".").lower()
-        if domain and (host == domain or host.endswith("." + domain)):
-            matched.append(cookie)
-    return matched
+    return [c for c in cookies if _cookie_matches(c, host, path, secure_ok)]
+
+
+def _cookies_file_status(path: Optional[str] = None) -> dict[str, Any]:
+    """Report presence/validity/count of the cookie file without revealing paths."""
+    cookie_path = Path(path or MCP_COOKIES_PATH).expanduser()
+    if not cookie_path.exists():
+        return {"present": False, "valid": False, "count": 0}
+    try:
+        data = json.loads(cookie_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"present": True, "valid": False, "count": 0}
+    if isinstance(data, dict):
+        data = data.get("cookies", [])
+    if not isinstance(data, list):
+        return {"present": True, "valid": False, "count": 0}
+    valid = [c for c in data if isinstance(c, dict) and "name" in c and "value" in c]
+    return {"present": True, "valid": True, "count": len(valid)}
 
 
 # --------------------------------------------------------------------------- #
@@ -446,8 +516,21 @@ async def _get_browser() -> Any:
                     "playwright_not_installed: install with 'pip install \"reversing-knowledge-mcp[browser]\"' "
                     "and run 'playwright install chromium'"
                 ) from exc
-            _playwright = await async_playwright().start()
-            _browser = await _playwright.chromium.launch(headless=True)
+            try:
+                _playwright = await async_playwright().start()
+                _browser = await _playwright.chromium.launch(headless=True)
+            except Exception as exc:
+                # Never leave a driver process behind when launch fails.
+                try:
+                    if _playwright is not None:
+                        await _playwright.stop()
+                except Exception:
+                    pass
+                _playwright = None
+                _browser = None
+                raise RuntimeError(
+                    f"playwright_not_installed: browser launch failed ({type(exc).__name__})"
+                ) from exc
         return _browser
 
 
@@ -584,14 +667,70 @@ def _detect_code_lang(text: str) -> str:
     return "text"
 
 
-def _extract_text_length(html: str) -> int:
-    try:
-        return len(BeautifulSoup(html, "lxml").get_text(" ", strip=True))
-    except Exception:  # defensive: malformed markup must not break the tool
-        return 0
+def _sanitize_links(main: Any, base_url: str) -> None:
+    """Resolve relative links and drop javascript:/data: schemes."""
+    for anchor in main.find_all("a", href=True):
+        href = (anchor.get("href") or "").strip()
+        if not href or href.startswith("#"):
+            continue
+        resolved = urllib.parse.urljoin(base_url, href) if base_url else href
+        scheme = urllib.parse.urlsplit(resolved).scheme.lower()
+        if scheme in ("http", "https", "mailto"):
+            anchor["href"] = resolved
+        else:
+            del anchor["href"]
+    for image in main.find_all("img"):
+        src = (image.get("src") or "").strip()
+        resolved = urllib.parse.urljoin(base_url, src) if base_url else src
+        scheme = urllib.parse.urlsplit(resolved).scheme.lower()
+        if scheme in ("http", "https"):
+            image["src"] = resolved
+            if not image.get("alt"):
+                image["alt"] = ""
+        else:
+            image.decompose()
 
 
-def _clean_html_to_markdown(html: str) -> tuple[str, Optional[str], Optional[str], bool]:
+def _collapse_blank_lines(markdown: str) -> str:
+    """Collapse runs of blank lines outside fenced code blocks only."""
+    out: list[str] = []
+    in_fence = False
+    blank_run = 0
+    for line in markdown.split("\n"):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            blank_run = 0
+            out.append(line)
+            continue
+        if in_fence:
+            out.append(line)
+            continue
+        if line.strip() == "":
+            blank_run += 1
+            if blank_run > 2:
+                continue
+        else:
+            blank_run = 0
+        out.append(line)
+    return "\n".join(out)
+
+
+def _truncate_markdown(markdown: str) -> tuple[str, bool]:
+    if len(markdown) <= MCP_MAX_CONTENT_CHARS:
+        return markdown, False
+    cut = markdown.rfind("\n", 0, MCP_MAX_CONTENT_CHARS)
+    if cut == -1:
+        cut = MCP_MAX_CONTENT_CHARS
+    markdown = markdown[:cut].rstrip()
+    if markdown.count("```") % 2 == 1:
+        markdown += "\n```"
+    markdown += "\n\n… [truncated]"
+    return markdown, True
+
+
+def _clean_html_to_markdown(
+    html: str, base_url: str = ""
+) -> tuple[str, Optional[str], Optional[str], bool]:
     soup = BeautifulSoup(html, "lxml")
 
     for tag in soup(["script", "style", "noscript", "iframe", "svg"]):
@@ -642,10 +781,6 @@ def _clean_html_to_markdown(html: str) -> tuple[str, Optional[str], Optional[str
             main = node
             break
     if main is None:
-        divs = soup.find_all("div")
-        if divs:
-            main = max(divs, key=lambda div: len(div.get_text(strip=True)), default=None)
-    if main is None:
         main = soup.body or soup
 
     for pre in main.find_all("pre"):
@@ -657,14 +792,16 @@ def _clean_html_to_markdown(html: str) -> tuple[str, Optional[str], Optional[str
             pre.append(code)
         code["class"] = [f"language-{_detect_code_lang(pre.get_text())}"]
 
-    markdown = md(str(main), heading_style="ATX", bullets="-", strip=["img"])
-    markdown = re.sub(r"\n{3,}", "\n\n", markdown).strip()
+    _sanitize_links(main, base_url)
 
-    truncated = False
-    if len(markdown) > MCP_MAX_CONTENT_CHARS:
-        truncated = True
-        cut = markdown.rfind("\n\n", 0, MCP_MAX_CONTENT_CHARS)
-        markdown = markdown[: cut if cut != -1 else MCP_MAX_CONTENT_CHARS].rstrip()
+    markdown = md(
+        str(main),
+        heading_style="ATX",
+        bullets="-",
+        code_language_callback=lambda el: _detect_code_lang(el.get_text()),
+    )
+    markdown = _collapse_blank_lines(markdown).strip()
+    markdown, truncated = _truncate_markdown(markdown)
     return markdown, title, byline, truncated
 
 
@@ -721,33 +858,68 @@ def _pagination_candidates(url: str, page: int) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 
+def _remaining(deadline: Optional[float]) -> float:
+    if deadline is None:
+        return float(MCP_FETCH_TIMEOUT)
+    return max(0.1, min(float(MCP_FETCH_TIMEOUT), deadline - time.monotonic()))
+
+
 async def _fetch_with_httpx(
-    url: str, host: str, cookie_dict: dict[str, str]
-) -> Optional[tuple[str, str]]:
+    url: str, host: str, cookies: Any, deadline: Optional[float] = None
+) -> Optional[tuple[str, str, dict[str, str]]]:
+    if isinstance(cookies, list):
+        cookie_list = list(cookies)
+    else:
+        cookie_list = [
+            {"name": name, "value": value, "domain": host, "path": "/"}
+            for name, value in (cookies or {}).items()
+        ]
     await _domain_throttle(host)
     client = await _get_http_client()
-    headers = {"User-Agent": MCP_USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
+    base_headers = {
+        "User-Agent": MCP_USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml",
+    }
     current_url = url
-    current_host = host
-    original_host = host
-    cookies = dict(cookie_dict or {})
     max_hops = 5
-    for _hop in range(max_hops + 1):
-        try:
-            async with _http_sem:
-                response = await client.get(
-                    current_url,
-                    headers=headers,
-                    cookies=cookies,
-                    follow_redirects=False,
-                    timeout=MCP_FETCH_TIMEOUT,
+    for hop in range(max_hops + 1):
+        parsed = urllib.parse.urlsplit(current_url)
+        current_host = parsed.hostname or host
+        secure_ok = parsed.scheme == "https"
+        filtered = _filter_cookies(cookie_list, current_host, parsed.path, secure_ok)
+        request_headers = dict(base_headers)
+        if filtered:
+            # Build the Cookie header explicitly instead of mutating a shared jar.
+            request_headers["Cookie"] = "; ".join(
+                f"{c['name']}={c['value']}" for c in filtered
+            )
+
+        response: Optional[httpx.Response] = None
+        transport_failed = False
+        for attempt in range(2):
+            try:
+                async with _http_sem:
+                    response = await client.get(
+                        current_url,
+                        headers=request_headers,
+                        follow_redirects=False,
+                        timeout=_remaining(deadline),
+                    )
+                transport_failed = False
+                break
+            except httpx.TransportError as exc:
+                transport_failed = True
+                response = None
+                logger.info(
+                    "httpx transport error (attempt %d): %s", attempt + 1, type(exc).__name__
                 )
-        except httpx.TransportError as exc:
-            logger.info("httpx transport error: %s", exc)
-            await _reset_runtime()
-            return None
-        except (httpx.TimeoutException, httpx.HTTPError) as exc:
-            logger.info("httpx error: %s", exc)
+                if attempt == 0:
+                    await asyncio.sleep(0.2)
+            except (httpx.TimeoutException, httpx.HTTPError) as exc:
+                logger.info("httpx error: %s", type(exc).__name__)
+                return None
+        if response is None or transport_failed:
+            # Fail only this request; never tear down the shared client for one host.
             return None
 
         if response.status_code in (301, 302, 303, 307, 308):
@@ -755,23 +927,19 @@ async def _fetch_with_httpx(
             if not location:
                 return None
             next_url = urllib.parse.urljoin(current_url, location)
-            # Validate before requesting.
             try:
                 next_parsed = _validate_url(next_url)
             except ValueError:
                 raise ValueError("redirect_not_allowed")
-            # Reject https -> http downgrades.
-            if urllib.parse.urlsplit(current_url).scheme == "https" and next_parsed.scheme == "http":
+            if (
+                urllib.parse.urlsplit(current_url).scheme == "https"
+                and next_parsed.scheme == "http"
+            ):
                 raise ValueError("redirect_not_allowed")
-            if _hop >= max_hops:
+            if hop >= max_hops:
                 raise ValueError("redirect_not_allowed")
-            next_host = (next_parsed.hostname or "").lower()
-            # Re-apply cookies only when the redirect host is unchanged.
-            if next_host == current_host:
-                cookies = dict(cookie_dict or {})
-            else:
-                cookies = {}
-            current_host = next_host
+            # Cookies are re-filtered from the full list on the next hop, so a
+            # .unknowncheats.me cookie survives www -> apex.
             current_url = next_url
             continue
 
@@ -790,7 +958,8 @@ async def _fetch_with_httpx(
                 final_url = str(response.url)
             except RuntimeError:
                 final_url = current_url
-            return response.text, final_url
+            header_map = {k.lower(): v for k, v in response.headers.items()}
+            return response.text, final_url, header_map
         if 500 <= response.status_code < 600:
             return None
         return None
@@ -798,8 +967,8 @@ async def _fetch_with_httpx(
 
 
 async def _fetch_with_playwright(
-    url: str, cookie_list: list[dict[str, Any]]
-) -> tuple[str, str]:
+    url: str, cookie_list: list[dict[str, Any]], deadline: Optional[float] = None
+) -> tuple[str, str, dict[str, str]]:
     target = urllib.parse.urlsplit(url)
     browser = await _get_browser()
     context = await browser.new_context(
@@ -853,9 +1022,13 @@ async def _fetch_with_playwright(
         page = await context.new_page()
         navigated = False
         last_exc: Optional[Exception] = None
-        for attempt in range(3):
+        for attempt in range(2):
             try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=MCP_PLAYWRIGHT_TIMEOUT)
+                await page.goto(
+                    url,
+                    wait_until="domcontentloaded",
+                    timeout=min(MCP_PLAYWRIGHT_TIMEOUT, int(_remaining(deadline) * 1000)),
+                )
                 navigated = True
                 break
             except Exception as exc:
@@ -864,23 +1037,20 @@ async def _fetch_with_playwright(
                 exc_name = type(exc).__name__
                 if "closed" in str(exc).lower() or "disconnected" in str(exc).lower() or "TargetClosed" in exc_name:
                     await _reset_runtime()
-                if attempt < 2:
-                    await asyncio.sleep(1 if attempt == 0 else 2)
+                if attempt < 1:
+                    await asyncio.sleep(1)
         if not navigated:
             if last_exc is not None:
                 exc_name = type(last_exc).__name__
                 if "closed" in str(last_exc).lower() or "disconnected" in str(last_exc).lower() or "TargetClosed" in exc_name:
                     await _reset_runtime()
             raise ValueError(f"fetch_failed:{type(last_exc).__name__ if last_exc else 'unknown'}")
-        try:
-            await page.wait_for_load_state("networkidle", timeout=3000)
-        except Exception:
-            pass
-        await asyncio.sleep(0.5)
+        # Short explicit settle instead of networkidle, which can hang on ads/analytics.
+        await asyncio.sleep(0.7)
         content = await page.content()
         if len(content.encode("utf-8", errors="ignore")) > MCP_MAX_HTML_BYTES:
             content = content[:MCP_MAX_HTML_BYTES]
-        return content, page.url
+        return content, page.url, {}
     finally:
         try:
             await context.close()
@@ -888,30 +1058,29 @@ async def _fetch_with_playwright(
             pass
 
 
-async def _fetch_html(url: str, cookies: list[dict[str, Any]]) -> tuple[str, str, str]:
+async def _fetch_html(
+    url: str, cookies: list[dict[str, Any]], deadline: Optional[float] = None
+) -> tuple[str, str, str, dict[str, str]]:
     parsed = _validate_url(url)
     host = parsed.hostname or ""
     fetch_url = _normalize_reddit_url(parsed) if host in REDDIT_HOSTS else url
 
-    cookie_list = _cookies_for_host(cookies, host)
-    cookie_dict = {cookie["name"]: cookie["value"] for cookie in cookie_list}
-
-    httpx_result = await _fetch_with_httpx(fetch_url, host, cookie_dict)
+    httpx_result = await _fetch_with_httpx(fetch_url, host, cookies, deadline)
     if httpx_result is not None:
-        html, final_url = httpx_result
+        html, final_url, headers = httpx_result
         fp = _validate_url(final_url)
         if (fp.hostname or "") in REDDIT_HOSTS:
             final_url = _normalize_reddit_url(fp)
-        return html, final_url, "httpx"
+        return html, final_url, "httpx", headers
 
-    html, final_url = await _fetch_with_playwright(fetch_url, cookie_list)
+    html, final_url, headers = await _fetch_with_playwright(fetch_url, cookies, deadline)
     try:
         fp = _validate_url(final_url)
         if (fp.hostname or "") in REDDIT_HOSTS:
             final_url = _normalize_reddit_url(fp)
     except ValueError as exc:
         raise ValueError("url_not_allowed") from exc
-    return html, final_url, "playwright"
+    return html, final_url, "playwright", headers
 
 
 # --------------------------------------------------------------------------- #
@@ -921,16 +1090,19 @@ async def _fetch_html(url: str, cookies: list[dict[str, Any]]) -> tuple[str, str
 
 @mcp.tool()
 def list_supported_sources() -> dict[str, Any]:
-    """Return the allowlisted domains by category, which ones need cookies, and whether a cookies file is present."""
-    resolved_cookies = str(Path(MCP_COOKIES_PATH).expanduser().resolve())
+    """Return the allowlisted domains by category and cookie-file health.
+
+    The absolute cookie path is never returned to the client; it is logged to
+    stderr only so tool output cannot leak local filesystem layout.
+    """
+    cookie_status = _cookies_file_status()
+    logger.info(
+        "cookies file: %s", str(Path(MCP_COOKIES_PATH).expanduser().resolve())
+    )
     return {
         "domains": {category: list(domains) for category, domains in DOMAIN_CATEGORIES.items()},
         "requires_cookies": sorted(REQUIRES_COOKIES),
-        "cookies_file_present": Path(resolved_cookies).exists(),
-        "cookies_path": resolved_cookies,
-        "cookies_file_path": resolved_cookies,
-        "cookies_file": resolved_cookies,
-        "cookie_file_path": resolved_cookies,
+        "cookies": cookie_status,
         "runtime": {
             "http_client": _http_client is not None,
             "browser": _browser is not None,
@@ -948,55 +1120,53 @@ def _strip_control_chars(text: str) -> str:
     return "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)
 
 
-@mcp.tool()
-async def search_reversing_knowledge(
-    query: str, domain: Optional[str] = None, limit: int = 10
-) -> list[dict[str, Any]]:
-    """Search allowlisted reverse-engineering and game-hacking sources with DuckDuckGo.
+def _error_code(exc: BaseException) -> str:
+    text = str(exc or "")
+    return text.split(":", 1)[0].strip() or type(exc).__name__
 
-    Args:
-        query: Keywords to search for (1-300 characters).
-        domain: Optional allowlisted domain to restrict the search to, e.g. "unknowncheats.me".
-        limit: Maximum number of results to return (1-25, default 10).
 
-    Returns a list of results with title, url, domain and snippet.
-    """
-    if not isinstance(query, str):
-        raise ValueError("invalid_query")
-    query = _strip_control_chars(query).strip()
-    if not query or len(query) > 300:
-        raise ValueError("invalid_query")
+def _tool_error(exc: BaseException, *, host: str = "", extra: str = "") -> ToolError:
+    """Wrap an internal error in ToolError with an actionable, code-first message."""
+    code = _error_code(exc)
+    bits = [code]
+    if host:
+        bits.append(f"host={host}")
+    if code == "url_not_allowed":
+        bits.append("use list_supported_sources to see allowed domains")
+    elif code == "https_required":
+        bits.append("use https for this host")
+    elif code == "page_not_found":
+        bits.append("the requested page could not be resolved; use page=1")
+    if extra:
+        bits.append(extra)
+    return ToolError(": ".join(bits))
 
-    if domain is not None:
-        normalized = domain.strip().lower()
-        if normalized.startswith("www."):
-            normalized = normalized[4:]
-        if normalized not in ALLOWED_DOMAINS:
-            raise ValueError("domain_not_allowed")
-        domains_to_search: list[str] = [normalized]
-    else:
-        domains_to_search = sorted(ALLOWED_DOMAINS)
 
-    limit = max(1, min(int(limit), MAX_SEARCH_RESULTS))
-
-    async def ddg(search_query: str, max_results: int = 10) -> list[dict[str, Any]]:
-        def run() -> list[dict[str, Any]]:
-            with DDGS(timeout=15) as client:
-                return list(
-                    client.text(
-                        search_query,
-                        region="wt-wt",
-                        safesearch="off",
-                        max_results=max_results,
-                        backend=MCP_SEARCH_BACKENDS,
-                    )
+async def _ddg_search(search_query: str, max_results: int = 10) -> list[dict[str, Any]]:
+    def run() -> list[dict[str, Any]]:
+        with DDGS(timeout=15) as client:
+            return list(
+                client.text(
+                    search_query,
+                    region="wt-wt",
+                    safesearch="off",
+                    max_results=max_results,
+                    backend=MCP_SEARCH_BACKENDS,
                 )
+            )
 
-        return await asyncio.to_thread(run)
+    return await asyncio.to_thread(run)
 
-    def collect(
-        item: dict[str, Any], fallback_domain: str, seen: set[str], out: list[dict[str, Any]]
-    ) -> None:
+
+async def _perform_search(query: str, domain: Optional[str], limit: int) -> dict[str, Any]:
+    warnings: list[str] = []
+    seen_urls: set[str] = set()
+    collected: list[dict[str, Any]] = []
+    calls = 0
+    failures = 0
+    searched: list[str] = []
+
+    def collect(item: dict[str, Any], fallback_domain: str) -> None:
         href = item.get("href") or item.get("url") or ""
         if not href:
             return
@@ -1007,17 +1177,16 @@ async def search_reversing_knowledge(
         if not _host_allowed(parsed.hostname or "", parsed.path):
             return
         normalized_url = href.split("#", 1)[0].rstrip("/")
-        if normalized_url in seen:
+        if normalized_url in seen_urls:
             return
-        seen.add(normalized_url)
-
+        seen_urls.add(normalized_url)
         snippet = _collapse_ws(item.get("body") or item.get("snippet") or "")
         title = (item.get("title") or "").strip() or "(untitled)"
         lowered_query = query.lower()
         score = (10 if lowered_query in title.lower() else 0) + (
             5 if lowered_query in snippet.lower() else 0
         )
-        out.append(
+        collected.append(
             {
                 "title": title,
                 "url": href,
@@ -1027,43 +1196,68 @@ async def search_reversing_knowledge(
             }
         )
 
-    seen_urls: set[str] = set()
-    collected: list[dict[str, Any]] = []
-    calls = 0
-    failures = 0
-
-    if domain is None:
+    async def site_query(candidate_domain: str) -> None:
+        nonlocal calls, failures
+        if calls >= MAX_SEARCH_CALLS:
+            return
         calls += 1
+        searched.append(candidate_domain)
         try:
-            batch = await ddg(query, max_results=50)
-        except Exception as exc:
-            logger.warning("DDG unrestricted query failed: %s", exc)
+            batch = await _ddg_search(f"site:{candidate_domain} {query}")
+        except Exception as exc:  # noqa: BLE001
             failures += 1
-            batch = []
+            warnings.append(f"search failed for {candidate_domain}")
+            logger.warning("DDG per-domain query failed for %s: %s", candidate_domain, type(exc).__name__)
+            return
         for item in batch:
-            collect(item, "", seen_urls, collected)
+            collect(item, candidate_domain)
 
-    covered = {entry["domain"] for entry in collected}
-    for candidate_domain in domains_to_search:
-        if calls >= MAX_SEARCH_CALLS or len(collected) >= limit:
-            break
-        if candidate_domain in covered:
-            continue
-        calls += 1
-        try:
-            batch = await ddg(f"site:{candidate_domain} {query}")
-        except Exception as exc:
-            logger.warning("DDG per-domain query failed for %s: %s", candidate_domain, exc)
-            failures += 1
-            batch = []
-        for item in batch:
-            collect(item, candidate_domain, seen_urls, collected)
+    if domain is not None:
+        await site_query(domain)
+    else:
+        priority = list(SEARCH_PRIORITY)
+        rest = [d for d in sorted(ALLOWED_DOMAINS) if d not in priority]
+        # Reserve one call for the unrestricted, post-filtered query.
+        for candidate_domain in priority:
+            if calls >= MAX_SEARCH_CALLS - 1:
+                break
+            await site_query(candidate_domain)
+        if calls < MAX_SEARCH_CALLS:
+            calls += 1
+            searched.append("*")
+            try:
+                batch = await _ddg_search(query, max_results=50)
+            except Exception as exc:  # noqa: BLE001
+                failures += 1
+                warnings.append("unrestricted search failed")
+                logger.warning("DDG unrestricted query failed: %s", type(exc).__name__)
+            else:
+                for item in batch:
+                    collect(item, "")
+        covered = {entry["domain"] for entry in collected}
+        for candidate_domain in rest:
+            if calls >= MAX_SEARCH_CALLS:
+                break
+            if candidate_domain in covered:
+                continue
+            await site_query(candidate_domain)
+            covered = {entry["domain"] for entry in collected}
 
     if calls and failures == calls and not collected:
         raise RuntimeError("search_backend_unavailable")
 
+    ordered_domains = [domain] if domain is not None else list(SEARCH_PRIORITY) + [
+        d for d in sorted(ALLOWED_DOMAINS) if d not in SEARCH_PRIORITY
+    ]
+    covered_domains = {entry["domain"] for entry in collected}
+    skipped = [
+        d
+        for d in ordered_domains
+        if d not in searched and d not in covered_domains
+    ]
+
     collected.sort(key=lambda entry: entry["_score"], reverse=True)
-    return [
+    results = [
         {
             "title": entry["title"],
             "url": entry["url"],
@@ -1072,22 +1266,86 @@ async def search_reversing_knowledge(
         }
         for entry in collected[:limit]
     ]
+    return {
+        "results": results,
+        "searched_domains": searched,
+        "skipped_domains": skipped,
+        "warnings": warnings,
+    }
 
 
 @mcp.tool()
-async def read_thread_or_article(url: str, page: int = 1) -> dict[str, Any]:
-    """Fetch an allowlisted URL and return its main content as clean Markdown.
+async def search_reversing_knowledge(
+    query: str, domain: Optional[str] = None, limit: int = 10
+) -> dict[str, Any]:
+    """Search allowlisted reverse-engineering and game-hacking sources.
 
     Args:
-        url: http(s) URL on an allowlisted domain.
-        page: Page number to attempt for paginated threads (1-500, default 1).
+        query: Keywords to search for (1-300 characters).
+        domain: Optional allowlisted domain to restrict the search to, e.g. "unknowncheats.me".
+        limit: Maximum number of results to return (1-25, default 10).
 
-    Uses httpx first and falls back to headless Playwright for JavaScript or
-    bot-protected pages. Returns url, domain, title, byline, page,
-    pagination_supported, fetcher, content_markdown, truncated and content_length.
+    Returns results plus searched_domains, skipped_domains and warnings.
     """
+    try:
+        if not isinstance(query, str):
+            raise ValueError("invalid_query")
+        query = _strip_control_chars(query).strip()
+        if not query or len(query) > 300:
+            raise ValueError("invalid_query")
+        if domain is not None:
+            normalized = domain.strip().lower()
+            if normalized.startswith("www."):
+                normalized = normalized[4:]
+            if normalized not in ALLOWED_DOMAINS:
+                raise ValueError("domain_not_allowed")
+            domain = normalized
+        limit = max(1, min(int(limit), MAX_SEARCH_RESULTS))
+        return await asyncio.wait_for(_perform_search(query, domain, limit), timeout=30)
+    except (ValueError, RuntimeError) as exc:
+        raise _tool_error(exc) from exc
+    except asyncio.TimeoutError as exc:
+        raise ToolError("search_timeout: search exceeded 30 seconds") from exc
+
+
+_BLOCK_SIGNALS = (
+    "just a moment",
+    "attention required",
+    "access denied",
+    "enable javascript and cookies",
+    "checking your browser",
+    "verifying you are human",
+    "verify you are human",
+    "ddos protection by",
+)
+
+
+def _detect_block(
+    html: str, headers: dict[str, str], title: Optional[str]
+) -> Optional[str]:
+    """Detect a bot challenge from headers, <title> and visible text only.
+
+    Raw HTML substrings are intentionally ignored: a normal page that merely
+    loads a Cloudflare analytics script must not look blocked.
+    """
+    if (headers or {}).get("cf-mitigated", "").lower() == "challenge":
+        return "cloudflare_challenge"
+    soup = BeautifulSoup(html or "", "lxml")
+    title_text = (soup.title.get_text(" ", strip=True) if soup.title else "").lower()
+    visible = soup.get_text(" ", strip=True).lower()[:3000]
+    for signal in _BLOCK_SIGNALS:
+        if signal in title_text:
+            return signal
+    for signal in _BLOCK_SIGNALS:
+        if signal in visible:
+            return signal
+    return None
+
+
+async def _read_core(url: str, page: int) -> dict[str, Any]:
     parsed = _validate_url(url)
     page = max(1, min(int(page), 500))
+    host = (parsed.hostname or "").lower()
 
     cookies = _load_cookies_raw()
     cookie_key = hashlib.sha256(
@@ -1098,56 +1356,47 @@ async def read_thread_or_article(url: str, page: int = 1) -> dict[str, Any]:
     if cached is not None:
         return dict(cached)
 
-    base_url = (
-        _normalize_reddit_url(parsed) if (parsed.hostname or "") in REDDIT_HOSTS else url
-    )
+    base_url = _normalize_reddit_url(parsed) if host in REDDIT_HOSTS else url
+    deadline = time.monotonic() + MCP_READ_DEADLINE
 
-    if page == 1:
-        html, final_url, fetcher = await _fetch_html(base_url, cookies)
-        pagination_supported = False
-    else:
-        base_html, base_final, base_fetcher = await _fetch_html(base_url, cookies)
-        base_markdown, _, _, _ = _clean_html_to_markdown(base_html)
-        html, final_url, fetcher = base_html, base_final, base_fetcher
-        pagination_supported = False
+    async def do_read() -> tuple[str, str, str, dict[str, str], int, bool]:
+        if page == 1:
+            html, final_url, fetcher, headers = await _fetch_html(base_url, cookies, deadline)
+            return html, final_url, fetcher, headers, 1, True
+        if host in REDDIT_HOSTS:
+            # Reddit paginates with `after` cursors, not ?page=; never pretend.
+            raise ValueError("page_not_found")
+        base_html, base_final, _, _ = await _fetch_html(base_url, cookies, deadline)
+        base_markdown = _clean_html_to_markdown(base_html, base_final)[0].strip()
         for candidate in _pagination_candidates(base_url, page):
             try:
-                candidate_html, candidate_final, candidate_fetcher = await _fetch_html(
-                    candidate, cookies
+                c_html, c_final, c_fetcher, c_headers = await _fetch_html(
+                    candidate, cookies, deadline
                 )
-                candidate_markdown, _, _, _ = _clean_html_to_markdown(candidate_html)
             except (ValueError, RuntimeError):
                 continue
-            if candidate_markdown.strip() and candidate_markdown.strip() != base_markdown.strip():
-                html, final_url, fetcher = candidate_html, candidate_final, candidate_fetcher
-                pagination_supported = True
-                break
+            c_markdown = _clean_html_to_markdown(c_html, c_final)[0].strip()
+            if c_markdown and c_markdown != base_markdown:
+                return c_html, c_final, c_fetcher, c_headers, page, True
+        raise ValueError("page_not_found")
 
-    markdown, title, byline, truncated = _clean_html_to_markdown(html)
-
-    blocked_signals = (
-        "just a moment",
-        "cf-challenge",
-        "access denied",
-        "enable javascript and cookies",
-        "checking your browser",
-        "attention required",
-        "verify you are human",
-        "cloudflare",
+    html, final_url, fetcher, headers, page_returned, page_resolved = await asyncio.wait_for(
+        do_read(), timeout=MCP_READ_DEADLINE
     )
-    check_text = (markdown + "\n" + (html or "")).lower()
-    blocked = any(signal in check_text for signal in blocked_signals)
-    cookies_required = blocked
-    if blocked:
-        content_quality = "empty"
-    elif not markdown.strip():
-        content_quality = "empty"
-    elif len(markdown.strip()) < 200:
-        content_quality = "partial"
-    else:
-        content_quality = "ok"
-    if content_quality == "empty" and not blocked:
-        raise ValueError("content_extraction_failed")
+
+    markdown, title, byline, truncated = _clean_html_to_markdown(html, final_url)
+    blocked_reason = _detect_block(html, headers, title)
+
+    if blocked_reason and fetcher == "httpx":
+        # One browser retry before declaring the page blocked.
+        try:
+            html, final_url, fetcher, headers = await _fetch_with_playwright(
+                base_url, cookies, deadline
+            )
+            markdown, title, byline, truncated = _clean_html_to_markdown(html, final_url)
+            blocked_reason = _detect_block(html, headers, title)
+        except (ValueError, RuntimeError):
+            pass
 
     domain = None
     try:
@@ -1156,23 +1405,73 @@ async def read_thread_or_article(url: str, page: int = 1) -> dict[str, Any]:
     except ValueError:
         pass
 
-    result = {
+    block_detected = bool(blocked_reason)
+    cookies_required = block_detected and (domain in REQUIRES_COOKIES)
+    if block_detected:
+        body = ""
+        content_quality = "empty"
+    elif not markdown.strip():
+        body = markdown
+        content_quality = "empty"
+    else:
+        body = markdown
+        content_quality = "ok" if len(markdown.strip()) >= 200 else "partial"
+
+    if content_quality == "empty" and not block_detected:
+        raise ValueError("content_extraction_failed")
+
+    result: dict[str, Any] = {
         "url": final_url,
         "domain": domain,
         "title": title,
         "byline": byline,
-        "page": page,
-        "pagination_supported": pagination_supported,
+        "page_requested": page,
+        "page_returned": page_returned,
+        "page_resolved": page_resolved,
+        "pagination_detected": bool(page_resolved and page > 1),
         "fetcher": fetcher,
-        "content_markdown": markdown,
+        "content_markdown": body,
         "truncated": truncated,
-        "content_length": len(markdown),
+        "content_length": len(body),
         "content_quality": content_quality,
-        "blocked": blocked,
+        "blocked": block_detected,
+        "blocked_reason": blocked_reason,
         "cookies_required": cookies_required,
     }
-    _cache_set(cache_key, result)
-    return dict(result)
+    if block_detected:
+        result["message"] = f"blocked: {blocked_reason}"
+        # Never cache a challenge page.
+        return result
+
+    if page == 1 or page_resolved:
+        _cache_set(cache_key, result)
+    return result
+
+
+@mcp.tool()
+async def read_thread_or_article(url: str, page: int = 1) -> dict[str, Any]:
+    """Fetch an allowlisted URL and return its main content as clean Markdown.
+
+    Args:
+        url: http(s) URL on an allowlisted domain.
+        page: Page number to attempt for paginated threads (1-500, default 1).
+
+    Reddit ignores ?page= (it uses `after` cursors), so page > 1 on Reddit raises
+    page_not_found rather than silently returning page 1. Returns page_requested
+    and page_returned so a caller can never be fooled into labeling page 1 as 2.
+    """
+    host = ""
+    try:
+        if isinstance(url, str):
+            host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    try:
+        return await _read_core(url, page)
+    except asyncio.TimeoutError as exc:
+        raise ToolError(f"read_deadline_exceeded: host={host}") from exc
+    except (ValueError, RuntimeError, TypeError) as exc:
+        raise _tool_error(exc, host=host) from exc
 
 
 def main() -> None:
