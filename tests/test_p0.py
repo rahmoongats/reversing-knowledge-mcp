@@ -416,5 +416,65 @@ class RuntimeRecoveryTests(unittest.TestCase):
         self.assertIs(shared["client"], client)
 
 
+class HttpsRequiredTests(unittest.TestCase):
+    def test_http_cookie_host_rejected(self) -> None:
+        with self.assertRaises(ValueError) as ctx:
+            server._validate_url("http://unknowncheats.me/x")
+        self.assertIn("https_required", str(ctx.exception))
+
+    def test_https_cookie_host_allowed(self) -> None:
+        server._validate_url("https://unknowncheats.me/x")
+
+
+class MarkdownExtractionTests(unittest.TestCase):
+    def test_code_fence_blank_lines_preserved(self) -> None:
+        html = (
+            "<html><body><article><pre><code>x = 1\n\n\ny = 2</code></pre>"
+            + ("word " * 60)
+            + "</article></body></html>"
+        )
+        markdown, *_ = server._clean_html_to_markdown(html)
+        self.assertIn("x = 1", markdown)
+        self.assertIn("y = 2", markdown)
+        self.assertIn("\n\n\n", markdown)
+
+    def test_truncation_marks_and_closes_fence(self) -> None:
+        original = server.MCP_MAX_CONTENT_CHARS
+        server.MCP_MAX_CONTENT_CHARS = 1000
+        try:
+            html = "<article><pre><code>" + ("long line of code\n" * 500) + "</code></pre></article>"
+            markdown, _title, _byline, truncated = server._clean_html_to_markdown(html)
+            self.assertTrue(truncated)
+            self.assertTrue(markdown.endswith("… [truncated]"))
+            self.assertEqual(markdown.count("```") % 2, 0)
+        finally:
+            server.MCP_MAX_CONTENT_CHARS = original
+
+    def test_javascript_link_stripped(self) -> None:
+        html = (
+            '<article><a href="javascript:alert(1)">click</a>'
+            + ("word " * 60)
+            + "</article>"
+        )
+        markdown, *_ = server._clean_html_to_markdown(html)
+        self.assertNotIn("javascript:", markdown)
+        self.assertIn("click", markdown)
+
+    def test_relative_link_resolved(self) -> None:
+        html = '<article><a href="/rel">link</a>' + ("word " * 60) + "</article>"
+        markdown, *_ = server._clean_html_to_markdown(html, "https://example.com/page")
+        self.assertIn("https://example.com/rel", markdown)
+
+    def test_image_alt_and_url_kept(self) -> None:
+        html = (
+            '<article><img src="https://example.com/i.png" alt="diagram">'
+            + ("word " * 60)
+            + "</article>"
+        )
+        markdown, *_ = server._clean_html_to_markdown(html, "https://example.com/page")
+        self.assertIn("diagram", markdown)
+        self.assertIn("https://example.com/i.png", markdown)
+
+
 if __name__ == "__main__":
     unittest.main()
