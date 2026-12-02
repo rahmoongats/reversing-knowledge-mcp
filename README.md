@@ -3,7 +3,7 @@
 A single-file [Model Context Protocol](https://modelcontextprotocol.io) server (stdio) that gives an AI client **search and read access to an allowlisted set of reverse-engineering and game-hacking sources**.
 
 - **Search** — DuckDuckGo-backed search, hard-restricted to the allowlist (`site:` queries).
-- **Read** — fetch an allowlisted page and return clean Markdown, with `httpx` first and a headless Playwright fallback for JavaScript or bot-protected pages.
+- **Read** — fetch an allowlisted page and return clean Markdown, with `httpx` first and a headless Playwright fallback for JavaScript or bot-protected pages. A blocked/challenge page is returned with empty `content_markdown`, `blocked: true`, `blocked_reason` and `message`, and is never cached; `page_requested`/`page_returned` prevent page 1 from being mislabeled as a later page.
 - **List** — report the allowlist, cookie requirements and cookie-file status.
 
 No database, no API keys, no external service. Everything runs locally over stdio.
@@ -14,9 +14,9 @@ No database, no API keys, no external service. Everything runs locally over stdi
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `search_reversing_knowledge` | `query` (1–300 chars), `domain` (optional allowlisted domain), `limit` (1–25, default 10) | `list[{title, url, domain, snippet}]` |
-| `read_thread_or_article` | `url` (allowlisted http/https), `page` (1–500, default 1) | `{url, domain, title, byline, page, pagination_supported, fetcher, content_markdown, truncated, content_length}` |
-| `list_supported_sources` | — | `{domains, requires_cookies, cookies_file_present, notes}` |
+| `search_reversing_knowledge` | `query` (1–300 chars), `domain` (optional allowlisted domain), `limit` (1–25, default 10) | `{results: [{title, url, domain, snippet}], searched_domains, skipped_domains, warnings}` |
+| `read_thread_or_article` | `url` (allowlisted http/https), `page` (1–500, default 1) | `{url, domain, title, byline, page_requested, page_returned, page_resolved, pagination_detected, fetcher, content_markdown, truncated, content_length, content_quality, blocked, blocked_reason, cookies_required}` (plus `message` when blocked) |
+| `list_supported_sources` | — | `{domains, requires_cookies, cookies: {present, valid, count}, runtime, runtime_status, notes}` |
 
 ---
 
@@ -186,6 +186,11 @@ The suite covers the allowlist and URL guards and needs no network access.
 | Client shows the server as failed | Wrong interpreter path; install dependencies into the interpreter named in the config |
 | `search_backend_unavailable` | Every search backend failed or rate-limited; retry later or change `MCP_SEARCH_BACKENDS` |
 | `url_not_allowed` | URL is off the allowlist, non-http(s), on a non-standard port, or resolves to a private address |
+| `https_required` | Cookie-gated host requested over http; use https |
+| `page_not_found` | Requested page could not be resolved; use page=1 |
+| `content_extraction_failed` | Page fetched but no readable content could be extracted |
+| `read_deadline_exceeded` | Read exceeded `MCP_READ_DEADLINE` seconds |
+| Read returns `blocked: true` | Challenge/captcha page detected; `content_markdown` is empty and the response is never cached; export cookies for that domain into `cookies.json` |
 | Forum thread returns a challenge page | Export cookies for that domain into `cookies.json` |
 | `playwright_not_installed` | `pip install ".[browser]"` then `playwright install chromium` |
 
