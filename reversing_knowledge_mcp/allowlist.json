@@ -1,0 +1,247 @@
+[
+  {
+    "domain": "0x00sec.org",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": true,
+    "priority": 3,
+    "status": "alive"
+  },
+  {
+    "domain": "openrce.org",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "woodmann.com",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "kernelmode.info",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": true,
+    "priority": 8,
+    "status": "alive"
+  },
+  {
+    "domain": "vx-underground.org",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "secret.club",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "vergiliusproject.com",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "reactos.org",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "osr.com",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "phrack.org",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "uninformed.org",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "xentax.com",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "zenhax.com",
+    "category": "Reverse-Engineering & Kernel",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "unknowncheats.me",
+    "category": "Game Hacking & Cheating",
+    "requires_cookies": true,
+    "priority": 0,
+    "status": "alive"
+  },
+  {
+    "domain": "guidedhacking.com",
+    "category": "Game Hacking & Cheating",
+    "requires_cookies": true,
+    "priority": 1,
+    "status": "alive"
+  },
+  {
+    "domain": "mpgh.net",
+    "category": "Game Hacking & Cheating",
+    "requires_cookies": true,
+    "priority": 2,
+    "status": "alive"
+  },
+  {
+    "domain": "elitepvpers.com",
+    "category": "Game Hacking & Cheating",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "gamedeception.net",
+    "category": "Game Hacking & Cheating",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "forum.cheatengine.org",
+    "category": "Game Hacking & Cheating",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "fearlessrevolution.com",
+    "category": "Game Hacking & Cheating",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "platinmods.com",
+    "category": "Game Hacking & Cheating",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "iosgods.com",
+    "category": "Game Hacking & Cheating",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "exetools.com",
+    "category": "Cracking / Reversing Forums",
+    "requires_cookies": true,
+    "priority": 7,
+    "status": "alive"
+  },
+  {
+    "domain": "tuts4you.com",
+    "category": "Cracking / Reversing Forums",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "ru-board.com",
+    "category": "Cracking / Reversing Forums",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "board4all.biz",
+    "category": "Cracking / Reversing Forums",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "cracked.io",
+    "category": "Cracking / Reversing Forums",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "nulled.to",
+    "category": "Cracking / Reversing Forums",
+    "requires_cookies": true,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "stackexchange.com",
+    "category": "General Dev / Q&A / Reference",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "stackoverflow.com",
+    "category": "General Dev / Q&A / Reference",
+    "requires_cookies": false,
+    "priority": 5,
+    "status": "alive"
+  },
+  {
+    "domain": "codeproject.com",
+    "category": "General Dev / Q&A / Reference",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "hackaday.com",
+    "category": "General Dev / Q&A / Reference",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "github.com",
+    "category": "General Dev / Q&A / Reference",
+    "requires_cookies": false,
+    "priority": 4,
+    "status": "alive"
+  },
+  {
+    "domain": "raw.githubusercontent.com",
+    "category": "General Dev / Q&A / Reference",
+    "requires_cookies": false,
+    "priority": 9,
+    "status": "alive"
+  },
+  {
+    "domain": "reddit.com",
+    "category": "Reddit (path-restricted)",
+    "requires_cookies": true,
+    "priority": 6,
+    "status": "alive"
+  }
+]

@@ -6,7 +6,7 @@ A single-file [Model Context Protocol](https://modelcontextprotocol.io) server (
 - **Read** — fetch an allowlisted page and return clean Markdown, with `httpx` first and a headless Playwright fallback for JavaScript or bot-protected pages. A blocked/challenge page is returned with empty `content_markdown`, `blocked: true`, `blocked_reason` and `message`, and is never cached; `page_requested`/`page_returned` prevent page 1 from being mislabeled as a later page.
 - **List** — report the allowlist, cookie requirements and cookie-file status.
 
-No database, no API keys, no external service. Everything runs locally over stdio.
+No database and no API keys are required; search uses public search backends. Everything runs locally over stdio.
 
 ---
 
@@ -28,7 +28,7 @@ No database, no API keys, no external service. Everything runs locally over stdi
 ## Install
 
 ```bash
-git clone https://github.com/<your-user>/reversing-knowledge-mcp.git
+git clone https://github.com/rahmoongats/reversing-knowledge-mcp.git
 cd reversing-knowledge-mcp
 
 python -m venv .venv
@@ -47,6 +47,8 @@ pip install ".[browser]"
 
 ```bash
 python /absolute/path/to/server.py
+# or, after installing the package:
+python -m reversing_knowledge_mcp
 ```
 
 The server speaks MCP over stdin/stdout and prints logs to stderr, so it is meant to be launched by an MCP client rather than by hand.
@@ -138,6 +140,8 @@ All settings are environment variables.
 | `MCP_PLAYWRIGHT_TIMEOUT` | `12000` | Browser navigation timeout in milliseconds |
 | `MCP_MAX_CONCURRENCY` | `3` | Maximum concurrent outbound HTTP requests |
 | `MCP_MAX_CONTENT_CHARS` | `60000` | Markdown truncation limit per read |
+| `MCP_MAX_HTML_BYTES` | `5000000` | Maximum HTML response size in bytes |
+| `MCP_READ_DEADLINE` | `45` | Overall read deadline in seconds |
 | `MCP_CACHE_TTL` | `600` | Read cache lifetime in seconds |
 | `MCP_SEARCH_BACKENDS` | `yahoo,duckduckgo,mojeek,startpage,brave` | Comma-separated DuckDuckGo backends; an explicit list is used because `auto` aborts the whole search when one engine fails |
 | `MCP_USER_AGENT` | Chrome 124 desktop UA | Outbound User-Agent |
@@ -196,7 +200,7 @@ The suite covers the allowlist and URL guards and needs no network access.
 
 ## Contributing
 
-Issues and pull requests are welcome. Keep the server a single file, keep the three-tool surface, and add a guard test for any allowlist or validation change.
+Issues and pull requests are welcome. Keep the three-tool surface and add a guard test for any allowlist or validation change.
 
 ## License
 

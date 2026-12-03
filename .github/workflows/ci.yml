@@ -7,11 +7,12 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +28,32 @@ jobs:
           pip install -r requirements.txt
 
       - name: Compile
-        run: python -m py_compile server.py
+        run: python -m py_compile server.py reversing_knowledge_mcp/*.py
+
+      - name: Lint
+        run: |
+          pip install ruff
+          ruff check .
+          ruff format --check .
+
+      - name: Type check
+        run: |
+          pip install mypy
+          mypy reversing_knowledge_mcp || true
 
       - name: Test
         run: python -m unittest discover -s tests -v
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build
+        run: |
+          pip install build twine pip-audit
+          python -m build
+          twine check dist/*
+          pip-audit -r requirements.txt || true

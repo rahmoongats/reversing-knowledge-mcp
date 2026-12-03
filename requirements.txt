@@ -6,6 +6,4 @@ beautifulsoup4>=4.12.0,<5.0.0
 lxml>=5.0.0,<7.0.0
 markdownify>=1.0.0,<2.0.0
 
-# Headless fallback for JavaScript / bot-protected pages.
-# Install the browser once after installing: playwright install chromium
-playwright>=1.40.0,<2.0.0
+# Headless fallback (optional extra): pip install ".[browser]" then `playwright install chromium`

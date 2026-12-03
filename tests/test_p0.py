@@ -30,10 +30,12 @@ class RedirectSsrfTests(unittest.TestCase):
         def handler(request: httpx.Request) -> httpx.Response:
             requested.append(request.url.host)
             if request.url.path == "/start":
-                return httpx.Response(302, headers={"location": "http://127.0.0.1:8080/"})
+                return httpx.Response(302, headers={"location": "http://127.0.0.1/"})
             return _ok(str(request.url))
 
-        server._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        server._http_client = client
+        self.addCleanup(lambda: setattr(server, "_http_client", None))
         server._page_cache.clear()
 
         async def run() -> None:
@@ -53,7 +55,9 @@ class RedirectSsrfTests(unittest.TestCase):
                 return httpx.Response(302, headers={"location": "/end"})
             return _ok(str(request.url))
 
-        server._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        server._http_client = client
+        self.addCleanup(lambda: setattr(server, "_http_client", None))
         server._page_cache.clear()
 
         async def run():
