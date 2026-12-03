@@ -28,7 +28,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Compile
-        run: python -m py_compile server.py reversing_knowledge_mcp/*.py
+        run: python -m compileall -q server.py reversing_knowledge_mcp
 
       - name: Lint
         run: |
