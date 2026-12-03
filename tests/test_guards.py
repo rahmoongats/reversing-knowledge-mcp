@@ -47,7 +47,12 @@ class UrlValidationTests(unittest.TestCase):
             server._validate_url(url)
 
     def test_non_http_schemes_rejected(self) -> None:
-        for url in ("ftp://github.com/x", "file:///etc/passwd", "javascript:alert(1)", ""):
+        for url in (
+            "ftp://github.com/x",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "",
+        ):
             with self.subTest(url=url):
                 self.assertRejected(url)
 
@@ -99,7 +104,11 @@ class ToolSurfaceTests(unittest.TestCase):
         registered = sorted(server.mcp._tool_manager._tools)
         self.assertEqual(
             registered,
-            ["list_supported_sources", "read_thread_or_article", "search_reversing_knowledge"],
+            [
+                "list_supported_sources",
+                "read_thread_or_article",
+                "search_reversing_knowledge",
+            ],
         )
 
 

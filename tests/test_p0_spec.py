@@ -6,6 +6,7 @@ import asyncio
 import unittest
 
 import _offline
+
 import server
 
 
@@ -21,10 +22,8 @@ class ToolBoundaryTests(unittest.TestCase):
     def _run_boundary(self, name: str, arguments: dict) -> str:
         async def run() -> str:
             try:
-                result = await asyncio.wait_for(
-                    server.mcp.call_tool(name, arguments), timeout=8
-                )
-            except Exception as exc:  # noqa: BLE001
+                result = await asyncio.wait_for(server.mcp.call_tool(name, arguments), timeout=8)
+            except Exception as exc:
                 return str(exc)
             if isinstance(result, tuple):
                 return " ".join(str(part) for part in result)
@@ -44,9 +43,7 @@ class ToolBoundaryTests(unittest.TestCase):
         self.assertIn("list_supported_sources", text)
 
     def test_nonstandard_port_read_is_tool_error(self) -> None:
-        text = self._run_boundary(
-            "read_thread_or_article", {"url": "https://github.com:8080/x"}
-        )
+        text = self._run_boundary("read_thread_or_article", {"url": "https://github.com:8080/x"})
         self.assertIn("url_not_allowed", text)
 
     def test_search_bad_domain_is_tool_error(self) -> None:
@@ -127,7 +124,12 @@ class ReadDeadlineTests(unittest.TestCase):
     def test_slow_fetch_times_out(self) -> None:
         async def slow_fetch(url, cookies, deadline=None):
             await asyncio.sleep(5)
-            return "<html><body><article>" + ("x " * 200) + "</article></body></html>", url, "httpx", {}
+            return (
+                "<html><body><article>" + ("x " * 200) + "</article></body></html>",
+                url,
+                "httpx",
+                {},
+            )
 
         original_fetch = server._fetch_html
         original_deadline = server.MCP_READ_DEADLINE
@@ -150,15 +152,18 @@ class PaginationTests(unittest.TestCase):
                 body = "this is page two content " * 40
             else:
                 body = "this is page one content " * 40
-            return f"<html><body><article>{body}</article></body></html>", url, "httpx", {}
+            return (
+                f"<html><body><article>{body}</article></body></html>",
+                url,
+                "httpx",
+                {},
+            )
 
         original = server._fetch_html
         server._fetch_html = fake_fetch
         server._page_cache.clear()
         try:
-            result = asyncio.run(
-                server.read_thread_or_article("https://github.com/thread", page=2)
-            )
+            result = asyncio.run(server.read_thread_or_article("https://github.com/thread", page=2))
             self.assertEqual(result["page_requested"], 2)
             self.assertEqual(result["page_returned"], 2)
             self.assertIn("page two content", result["content_markdown"])
@@ -168,16 +173,19 @@ class PaginationTests(unittest.TestCase):
     def test_unresolved_page_never_labels_page_one_as_two(self) -> None:
         async def fake_fetch(url, cookies, deadline=None):
             body = "identical content " * 40
-            return f"<html><body><article>{body}</article></body></html>", url, "httpx", {}
+            return (
+                f"<html><body><article>{body}</article></body></html>",
+                url,
+                "httpx",
+                {},
+            )
 
         original = server._fetch_html
         server._fetch_html = fake_fetch
         server._page_cache.clear()
         try:
             with self.assertRaises(server.ToolError) as ctx:
-                asyncio.run(
-                    server.read_thread_or_article("https://github.com/thread", page=2)
-                )
+                asyncio.run(server.read_thread_or_article("https://github.com/thread", page=2))
             self.assertIn("page_not_found", str(ctx.exception))
         finally:
             server._fetch_html = original
@@ -185,7 +193,12 @@ class PaginationTests(unittest.TestCase):
     def test_reddit_page_two_errors(self) -> None:
         async def fake_fetch(url, cookies, deadline=None):
             body = "reddit content " * 40
-            return f"<html><body><article>{body}</article></body></html>", url, "httpx", {}
+            return (
+                f"<html><body><article>{body}</article></body></html>",
+                url,
+                "httpx",
+                {},
+            )
 
         original = server._fetch_html
         server._fetch_html = fake_fetch

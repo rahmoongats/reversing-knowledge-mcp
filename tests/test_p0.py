@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import unittest
 
+import _offline
 import httpx
 
-import _offline
 import server
 
 
@@ -114,9 +114,7 @@ class RedirectSsrfTests(unittest.TestCase):
         cookies = [{"name": "session", "value": "secret", "domain": "github.com", "path": "/"}]
 
         async def run():
-            return await server._fetch_with_httpx(
-                "https://github.com/start", "github.com", cookies
-            )
+            return await server._fetch_with_httpx("https://github.com/start", "github.com", cookies)
 
         asyncio.run(run())
         self.assertIsNotNone(seen[0])
@@ -132,7 +130,13 @@ class RedirectSsrfTests(unittest.TestCase):
         server._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         server._page_cache.clear()
         cookies = [
-            {"name": "session", "value": "secret", "domain": "github.com", "path": "/", "secure": True}
+            {
+                "name": "session",
+                "value": "secret",
+                "domain": "github.com",
+                "path": "/",
+                "secure": True,
+            }
         ]
 
         async def run():
@@ -283,9 +287,7 @@ class EmptyReadTests(unittest.TestCase):
     def test_normal_page_ok(self) -> None:
         async def fake_fetch(url, cookies, deadline=None):
             return (
-                "<html><body><article>"
-                + ("real content " * 40)
-                + "</article></body></html>",
+                "<html><body><article>" + ("real content " * 40) + "</article></body></html>",
                 url,
                 "httpx",
                 {},
@@ -356,7 +358,7 @@ class RuntimeRecoveryTests(unittest.TestCase):
             encoding = "utf-8"
 
             async def aiter_bytes(self):
-                yield b"<html><body><article>" + (b"x " * 200) + b"</article></body></html>"
+                yield (b"<html><body><article>" + (b"x " * 200) + b"</article></body></html>")
 
             async def __aenter__(self):
                 return self
@@ -403,7 +405,9 @@ class RuntimeRecoveryTests(unittest.TestCase):
                 self.encoding = "utf-8"
 
             async def aiter_bytes(self):
-                yield ("<html><body><article>" + ("word " * 60) + "</article></body></html>").encode()
+                yield (
+                    "<html><body><article>" + ("word " * 60) + "</article></body></html>"
+                ).encode()
 
             async def __aenter__(self):
                 return self
@@ -475,7 +479,9 @@ class MarkdownExtractionTests(unittest.TestCase):
         original = server.MCP_MAX_CONTENT_CHARS
         server.MCP_MAX_CONTENT_CHARS = 1000
         try:
-            html = "<article><pre><code>" + ("long line of code\n" * 500) + "</code></pre></article>"
+            html = (
+                "<article><pre><code>" + ("long line of code\n" * 500) + "</code></pre></article>"
+            )
             markdown, _title, _byline, truncated = server._clean_html_to_markdown(html)
             self.assertTrue(truncated)
             self.assertTrue(markdown.endswith("… [truncated]"))
@@ -484,11 +490,7 @@ class MarkdownExtractionTests(unittest.TestCase):
             server.MCP_MAX_CONTENT_CHARS = original
 
     def test_javascript_link_stripped(self) -> None:
-        html = (
-            '<article><a href="javascript:alert(1)">click</a>'
-            + ("word " * 60)
-            + "</article>"
-        )
+        html = '<article><a href="javascript:alert(1)">click</a>' + ("word " * 60) + "</article>"
         markdown, *_ = server._clean_html_to_markdown(html)
         self.assertNotIn("javascript:", markdown)
         self.assertIn("click", markdown)

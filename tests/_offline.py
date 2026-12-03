@@ -8,12 +8,10 @@ stub because ``_resolve_host_ips`` parses them first.
 from __future__ import annotations
 
 import socket
-from typing import Optional
-
 from unittest import mock
 
 _PUBLIC_IP = "93.184.216.34"
-_patcher: Optional[mock._patch] = None
+_patcher: mock._patch | None = None
 
 
 def _fake_getaddrinfo(host, port, *args, **kwargs):
