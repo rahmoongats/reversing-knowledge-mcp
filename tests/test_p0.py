@@ -326,8 +326,8 @@ class RedditPathGuardTests(unittest.TestCase):
 
 
 class CookieStatusTests(unittest.TestCase):
-    def test_default_path_beside_server(self) -> None:
-        expected = server.Path(server.__file__).resolve().with_name("cookies.json")
+    def test_default_path_in_config_dir(self) -> None:
+        expected = server.Path(server._default_cookies_path())
         self.assertEqual(server.Path(server.MCP_COOKIES_PATH).resolve(), expected.resolve())
 
     def test_status_reports_validity_and_count(self) -> None:
@@ -345,14 +345,27 @@ class RuntimeRecoveryTests(unittest.TestCase):
     def test_http_client_recovers(self) -> None:
         calls = {"n": 0}
 
+        class _FakeStreamResponse:
+            status_code = 200
+            headers = {"content-type": "text/html"}
+            url = "https://github.com/x"
+            encoding = "utf-8"
+
+            async def aiter_bytes(self):
+                yield b"<html><body><article>" + (b"x " * 200) + b"</article></body></html>"
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
         class FakeClient:
-            async def get(self, *args, **kwargs):
+            def stream(self, method, url, **kwargs):
                 calls["n"] += 1
-                # The fetch retries once internally, so fail both attempts of the
-                # first request to exercise recovery on the next call.
                 if calls["n"] <= 2:
                     raise httpx.ConnectError("boom")
-                return _ok("https://github.com/x")
+                return _FakeStreamResponse()
 
             async def aclose(self) -> None:
                 pass
@@ -378,14 +391,30 @@ class RuntimeRecoveryTests(unittest.TestCase):
     def test_transport_error_does_not_reset_shared_client(self) -> None:
         shared = {"client": None}
 
+        class _FakeStreamResponse:
+            def __init__(self, url):
+                self.status_code = 200
+                self.headers = {"content-type": "text/html"}
+                self.url = url
+                self.encoding = "utf-8"
+
+            async def aiter_bytes(self):
+                yield ("<html><body><article>" + ("word " * 60) + "</article></body></html>").encode()
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
         class FakeClient:
             def __init__(self):
                 self.fail = True
 
-            async def get(self, url, *args, **kwargs):
+            def stream(self, method, url, **kwargs):
                 if "bad" in str(url):
                     raise httpx.ConnectError("boom")
-                return _ok(str(url))
+                return _FakeStreamResponse(str(url))
 
             async def aclose(self) -> None:
                 pass
